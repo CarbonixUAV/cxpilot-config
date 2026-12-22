@@ -134,6 +134,13 @@ local function check_esc(i, now)
     local telem_bit = i - 1
     local rpm_bit = RPM_BIT_OFFSET + i - 1
 
+    -- No RPM drop while disarmed. Cleared here, before the telemetry checks
+    -- can return early, so a drop can't outlive disarm while telemetry is lost.
+    if not arming:is_armed() then
+        warmup_end_ms[i] = nil
+        set_fault(rpm_bit, false, i)
+    end
+
     local last_ms = esc_telem:get_last_telem_data_ms(telem_index[i]):toint()
     local rpm = esc_telem:get_rpm(telem_index[i])
     local pwm = SRV_Channels:get_output_pwm(srv_functions[i])
