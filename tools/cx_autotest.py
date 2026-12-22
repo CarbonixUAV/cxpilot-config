@@ -317,118 +317,6 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             self.disarm_vehicle()
             self.context_pop()
 
-        def TestGPSPrearm(index):
-            '''Test GPS prearm checks'''
-            index = int(index)
-            self.context_push()
-
-            # Get the parameter names for the GPSs
-            if index == 0:
-                this_numsats = 'SIM_GPS_NUMSATS'
-                other_numsats = 'SIM_GPS2_NUMSATS'
-                this_fixtype = 'SIM_GPS_FIXTYPE'
-            elif index == 1:
-                this_numsats = 'SIM_GPS2_NUMSATS'
-                other_numsats = 'SIM_GPS_NUMSATS'
-                this_fixtype = 'SIM_GPS2_FIXTYPE'
-            else:
-                raise ValueError('Only 2 GPSs are supported')
-            self.set_parameters({this_numsats: 30, other_numsats: 30})
-            self.wait_ready_to_arm()
-
-            # Reduce the number of satellites to trigger a prearm failure
-            self.progress(f'Reducing number of satellites for GPS {index}')
-            self.set_parameter(this_numsats, 6)
-            self.wait_not_ready_to_arm()
-
-            # Check that the prearm disable parameter works
-            self.progress('Checking prearm disable parameter')
-            self.set_parameter('BIT_PREARM_DIS', 0b10)
-            self.wait_ready_to_arm()
-            self.set_parameter('BIT_PREARM_DIS', 0)
-            self.wait_not_ready_to_arm()
-
-            # Restore the number of satellites
-            self.progress(f'Restoring number of satellites for GPS {index}')
-            self.set_parameter(this_numsats, 30)
-            self.wait_ready_to_arm()
-
-            # Cause a large satellite count difference between the two GPSs
-            self.progress('Causing large satellite count difference')
-            self.set_parameters({this_numsats: 30, other_numsats: 50})
-            self.wait_not_ready_to_arm()
-
-            # Check that our script does not complain about low satellite count
-            # when there is insufficient fix (the existing GPS prearm check
-            # should be the one to complain about lack of fix)
-            self.progress('Checking low satellite count with no fix')
-            self.set_parameter(this_fixtype, 1)  # No fix
-            # Disable ArduPilot's GPS prearm check to use wait_ready_to_arm
-            # (23 bits, except for bits 0 and 3)
-            self.set_parameter('ARMING_CHECK', 0x7FFFF6)
-            self.wait_ready_to_arm()
-
-            # Restore everything
-            self.context_pop()
-
-        def TestEngineWarnings():
-            self.context_push()
-            self.context_collect('STATUSTEXT')
-            self.wait_ready_to_arm()
-
-            self.prepare_engine()
-            # Check that we received engine-cold warnings during the startup and warmup
-            self.wait_text('Engine cold', check_context=True)
-            self.wait_text('Engine needs runup to', check_context=True)
-            self.wait_ready_to_arm()
-
-            self.progress('Overheat engine')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_rc(3, 2000)
-            self.wait_for_engine_temp(idx=1, temp_min=280, temp_max=600, timeout=240)
-            self.wait_not_ready_to_arm()
-            self.wait_text('Engine hot', check_context=True)
-            self.set_rc(3, 1000)
-            self.wait_for_engine_temp(idx=1, temp_min=100, temp_max=280, timeout=240)
-            self.wait_ready_to_arm()
-
-            self.progress('EGT overheat')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ICE_EGT1_INC', 900)
-            self.set_parameter('SIM_ICE_EGT2_INC', 900)
-            self.set_rc(3, 1500)
-            self.wait_for_engine_temp(is_cht=False, temp_min=740, temp_max=1000, timeout=600)
-            self.wait_not_ready_to_arm()
-            self.wait_text('Engine hot', check_context=True)
-            self.set_parameter('SIM_ICE_EGT1_INC', 0)
-            self.set_parameter('SIM_ICE_EGT2_INC', 0)
-            self.set_rc(3, 1000)
-            self.wait_for_engine_temp(is_cht=False, temp_min=100, temp_max=700, timeout=600)
-            self.wait_ready_to_arm()
-
-            self.progress('Large CHT difference')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ICE_CHT1_INC', -300)
-            self.set_rc(3, 1500)
-            self.wait_not_ready_to_arm(timeout=600)
-            self.wait_text('CHT difference', check_context=True)
-            self.set_rc(3, 1000)
-            self.set_parameter('SIM_ICE_CHT1_INC', 0)
-            self.wait_ready_to_arm(timeout=600)
-
-            self.progress('Large EGT difference')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ICE_EGT1_INC', -300)
-            self.set_rc(3, 1500)
-            self.wait_not_ready_to_arm(timeout=600)
-            self.wait_text('EGT difference', check_context=True)
-            self.set_rc(3, 1000)
-            self.set_parameter('SIM_ICE_EGT1_INC', 0)
-            self.wait_ready_to_arm(timeout=600)
-
-            # Restore everything
-            self.context_pop()
-
         # Count the number of ESCs
         frame_class = self.get_parameter('Q_FRAME_CLASS')
         if frame_class == 1:  # Quad
@@ -470,14 +358,6 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             TestMotorFail(i, vtol_servos[i])
         if not has_engine:
             TestMotorFail(num_vtols, pusher_servo, is_pusher=True)
-
-        self.start_subtest('Test GPS')
-        for i in range(2):
-            TestGPSPrearm(i)
-
-        self.start_subtest('Test engine warnings')
-        if has_engine:
-            TestEngineWarnings()
 
     def FenceTests(self):
         '''Test polygon fence, and the QLand fence script behavior'''
@@ -678,7 +558,7 @@ class AutoTestCarbonix(AutoTestQuadPlane):
         self.wait_for_engine_temp(idx=2, temp_min=warm_thresh, timeout=60)
         self.wait_rpm(1, nominal_idle - rpm_margin, nominal_idle + rpm_margin, timeout=10)
 
-        # Run up (also clears the runup prearm) and arm once warm.
+        # Run up and arm once warm.
         self.engine_runup()
         self.wait_ready_to_arm()
 
@@ -1008,8 +888,6 @@ class AutoTestRealFlight(AutoTestCarbonix):
 
             self.end_subtest(subtest_message)
 
-        # Disable engine temperature prearm checks
-        self.set_parameter('BIT_PREARM_DIS', 0b100)
         # This test doesn't work well with RALLY_INCL_HOME set
         self.set_parameter('RALLY_INCL_HOME', 0)
 
