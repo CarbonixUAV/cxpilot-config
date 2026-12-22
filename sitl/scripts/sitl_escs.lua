@@ -126,6 +126,8 @@ local ESCs = {}
 local function new_esc(servo_func)
     local self = {}
     self.servo_func = servo_func
+    -- ESC telemetry index matches the servo output index
+    self.telem_idx = SRV_Channels:find_channel(servo_func)
     self.thrust = 0
     self.rpm = 0
     self.temp = get_air_temperature()
@@ -136,9 +138,9 @@ end
 -- Send telemetry for an ESC
 local function send_esc_telem(i, esc)
     local data_mask = 0x0D -- voltage, current, temperature
-    esc_telem:update_telem_data(i-1, esc.telem_data, data_mask)
+    esc_telem:update_telem_data(esc.telem_idx, esc.telem_data, data_mask)
     if RPM_FAIL_MASK:get() & (1 << (i - 1)) == 0 then
-        esc_telem:update_rpm(i-1, esc.rpm, 0)
+        esc_telem:update_rpm(esc.telem_idx, esc.rpm, 0)
     end
 end
 

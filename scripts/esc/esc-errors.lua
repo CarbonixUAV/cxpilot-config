@@ -11,6 +11,10 @@ reconstruct the current picture even after a comm dropout:
   NAMED_VALUE_FLOAT "ESC_ECNT" - count of fault onsets since boot. Lets the
       GCS catch a fault that set and cleared between packets it received.
 
+ESC n is the motor with the n-th servo function in get_esc_functions(). Its
+telemetry is read at the index of the servo output it is assigned to, so
+ESC telemetry indices must match servo output indices.
+
 Both are sent immediately on any change and re-sent every SEND_INTERVAL_MS.
 
 Every fault onset and clear is written to the dataflash log as CXES, with the
@@ -51,6 +55,7 @@ local CAUSE_PWM_BLIP = 6  -- get_output_pwm() returned nil; not (yet) a fault, s
 
 -- ******************* State *******************
 local srv_functions = {} -- servo function for each ESC, indexed by ESC number
+local telem_index = {}   -- ESC telemetry index (= servo output, zero based)
 local num_esc = 0
 local prv_telem_ms = {}
 local rpm_nil_count = {}
@@ -129,8 +134,8 @@ local function check_esc(i, now)
     local telem_bit = i - 1
     local rpm_bit = RPM_BIT_OFFSET + i - 1
 
-    local last_ms = esc_telem:get_last_telem_data_ms(i - 1):toint()
-    local rpm = esc_telem:get_rpm(i - 1)
+    local last_ms = esc_telem:get_last_telem_data_ms(telem_index[i]):toint()
+    local rpm = esc_telem:get_rpm(telem_index[i])
     local pwm = SRV_Channels:get_output_pwm(srv_functions[i])
 
     rpm_nil_count[i] = rpm and 0 or rpm_nil_count[i] + 1
@@ -240,6 +245,10 @@ local function init()
     srv_functions = get_esc_functions()
     num_esc = #srv_functions
     for i = 1, num_esc do
+        telem_index[i] = SRV_Channels:find_channel(srv_functions[i])
+        if not telem_index[i] then
+            error("no servo output for function " .. srv_functions[i])
+        end
         prv_telem_ms[i] = 0
         rpm_nil_count[i] = 0
         pwm_nil_count[i] = 0
