@@ -175,6 +175,10 @@
     </gps_list>
     <lua_script_list>
         <lua_script>
+            <source_path>scripts/cx_aircraft_config.lua</source_path>
+            <destination_path>cx_aircraft_config.lua</destination_path>
+        </lua_script>
+        <lua_script>
             <source_path>scripts/cx_built_in_test.lua</source_path>
             <destination_path>cx_built_in_test.lua</destination_path>
         </lua_script>
