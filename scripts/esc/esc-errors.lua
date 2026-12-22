@@ -269,6 +269,10 @@ local function protected_wrapper()
     local success, err = pcall(update)
     if not success then
         send_text(MAV_SEVERITY.ERROR, "Internal Error: " .. err)
+        -- We can't trust the ESC state, so block arming until update() runs
+        -- cleanly again, then re-evaluate the prearm from scratch
+        arming:set_aux_auth_failed(auth_id, SCRIPT_NAME .. " internal error")
+        last_prearm_mask = nil
         -- when we fault we run the update function again after 1s, slowing it
         -- down a bit so we don't flood the console with errors
         return protected_wrapper, 1000
