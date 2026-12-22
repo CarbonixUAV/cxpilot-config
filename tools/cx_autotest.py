@@ -255,8 +255,10 @@ class AutoTestCarbonix(AutoTestQuadPlane):
         def wait_esc_err(expected, timeout=10):
             self.wait_named_value_float('ESC_ERR', lambda v: int(v) == expected, timeout=timeout)
 
-        def TestESCTelemetry(index):
-            '''Test telemetry loss on a single ESC'''
+        def TestESCTelemetry(index, fail_param='SIM_ESC_TLM_FAIL'):
+            '''Test telemetry loss on a single ESC. fail_param selects the
+            failure: SIM_ESC_TLM_FAIL stops all telemetry, SIM_ESC_RPM_FAIL
+            stops only RPM (so ArduPilot reports nil RPM).'''
             index = int(index)
             self.context_push()
             self.context_collect('STATUSTEXT')
@@ -265,8 +267,8 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             count = esc_ecnt()
 
             # Fail the ESC telemetry for the specified index
-            self.progress(f'Failing ESC telemetry for ESC {index}')
-            self.set_parameter('SIM_ESC_TLM_FAIL', 1 << index)
+            self.progress(f'Setting {fail_param} for ESC {index}')
+            self.set_parameter(fail_param, 1 << index)
 
             # Wait for the bit, the onset count and the prearm failure
             wait_esc_err(1 << index)
@@ -275,11 +277,16 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             self.progress(f'ESC {index + 1} telemetry lost: Success!')
 
             # Clear the failure, and confirm it clears without chattering
-            self.progress(f'Clearing ESC telemetry failure for ESC {index}')
-            self.set_parameter('SIM_ESC_TLM_FAIL', 0)
+            self.progress(f'Clearing {fail_param} for ESC {index}')
+            self.set_parameter(fail_param, 0)
             wait_esc_err(0)
             self.wait_ready_to_arm()
             self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 1, 2)
+
+            if fail_param != 'SIM_ESC_TLM_FAIL':
+                self.assert_no_text('^CX_ESC:.*', timeout=0, regex=True, check_context=True)
+                self.context_pop()
+                return
 
             # Engage the safety switch and trigger a telemetry failure, and
             # confirm that no fault is reported
@@ -331,6 +338,64 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             self.disarm_vehicle()
             self.context_pop()
 
+        def TestMultipleDisarmed():
+            '''Several ESCs fail at once, mixing true telemetry loss and nil RPM'''
+            self.context_push()
+            self.wait_ready_to_arm()
+            wait_esc_err(0)
+            count = esc_ecnt()
+
+            # ESC 1 and 3: no telemetry. ESC 2: nil RPM.
+            self.progress('Failing ESC 1 and 3 telemetry, and ESC 2 RPM, together')
+            self.set_parameters({'SIM_ESC_TLM_FAIL': 0b101, 'SIM_ESC_RPM_FAIL': 0b010})
+            wait_esc_err(0b111)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 3)
+            self.assert_prearm_failure('ESC 1,2,3 telemetry lost', other_prearm_failures_fatal=False)
+
+            # Recover one at a time; the mask must track each one
+            self.set_parameter('SIM_ESC_RPM_FAIL', 0)
+            wait_esc_err(0b101)
+            self.set_parameter('SIM_ESC_TLM_FAIL', 0b100)
+            wait_esc_err(0b100)
+            self.set_parameter('SIM_ESC_TLM_FAIL', 0)
+            wait_esc_err(0)
+            self.wait_ready_to_arm()
+            self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 3, 2)
+            self.context_pop()
+
+        def TestMultipleArmed(servo_a, servo_b):
+            '''Two motors stop at once, and then a motor stop combined with
+            telemetry loss and nil RPM on other ESCs'''
+            self.context_push()
+            self.wait_ready_to_arm()
+            self.arm_vehicle()
+            self.change_mode('QSTABILIZE')
+            wait_esc_err(0)
+            count = esc_ecnt()
+
+            # Motors 1 and 3 stop together
+            self.progress('Failing motors 1 and 3 together')
+            self.set_parameter('SIM_ENGINE_FAIL', (1 << servo_a) | (1 << servo_b))
+            rpm_1_3 = (1 << RPM_BIT_OFFSET) | (1 << (RPM_BIT_OFFSET + 2))
+            wait_esc_err(rpm_1_3)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 2)
+            self.set_parameter('SIM_ENGINE_FAIL', 0)
+            wait_esc_err(0)
+
+            # Motor 1 stops, ESC 3 loses telemetry, ESC 4 reports nil RPM
+            self.progress('Failing motor 1, ESC 3 telemetry and ESC 4 RPM together')
+            self.set_parameters({
+                'SIM_ENGINE_FAIL': 1 << servo_a,
+                'SIM_ESC_TLM_FAIL': 0b0100,
+                'SIM_ESC_RPM_FAIL': 0b1000,
+            })
+            wait_esc_err((1 << RPM_BIT_OFFSET) | 0b1100)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 5)
+            self.set_parameters({'SIM_ENGINE_FAIL': 0, 'SIM_ESC_TLM_FAIL': 0, 'SIM_ESC_RPM_FAIL': 0})
+            wait_esc_err(0)
+            self.disarm_vehicle()
+            self.context_pop()
+
         # Count the number of ESCs
         frame_class = self.get_parameter('Q_FRAME_CLASS')
         if frame_class == 1:  # Quad
@@ -367,11 +432,21 @@ class AutoTestCarbonix(AutoTestQuadPlane):
         if not has_engine:
             TestESCTelemetry(num_vtols)  # Test the pusher
 
+        self.start_subtest('Test nil RPM')
+        for i in range(num_vtols):
+            TestESCTelemetry(i, fail_param='SIM_ESC_RPM_FAIL')
+        if not has_engine:
+            TestESCTelemetry(num_vtols, fail_param='SIM_ESC_RPM_FAIL')  # Test the pusher
+
         self.start_subtest('Test motor failures')
         for i in range(num_vtols):
             TestMotorFail(i, vtol_servos[i])
         if not has_engine:
             TestMotorFail(num_vtols, pusher_servo, is_pusher=True)
+
+        self.start_subtest('Test multiple simultaneous failures')
+        TestMultipleDisarmed()
+        TestMultipleArmed(vtol_servos[0], vtol_servos[2])
 
     def FenceTests(self):
         '''Test polygon fence, and the QLand fence script behavior'''
