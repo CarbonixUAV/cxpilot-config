@@ -27,7 +27,7 @@ local function bind_add_param(name, idx, default_value)
     return bind_param(PARAM_TABLE_PREFIX .. name)
 end
 
-assert(false or param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 3), 'could not add ' .. string.sub(PARAM_TABLE_PREFIX, 1, -2) .. ' param table')
+assert(false or param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 4), 'could not add ' .. string.sub(PARAM_TABLE_PREFIX, 1, -2) .. ' param table')
 
 --[[
   // @Param: SIM_ESC_TLM_FAIL
@@ -52,6 +52,13 @@ local OVERHEAT_TEMP = bind_add_param('OVERHEAT', 2, 0)
     // @Bitmask: 0:ESC1, 1:ESC2, 2:ESC3, 3:ESC4, 4:ESC5, 5:ESC6, 6:ESC7, 7:ESC8
 --]]
 local OVERHEAT_MASK = bind_add_param('OH_MASK', 3, 0)
+--[[
+  // @Param: SIM_ESC_RPM_FAIL
+  // @DisplayName: Simulated ESC RPM failure mask
+  // @Description: RPM will stop being sent for the ESCs with the corresponding bits set in this mask, while the rest of their telemetry continues. ArduPilot then reports nil RPM for them once the RPM data times out.
+  // @Bitmask: 0:ESC1, 1:ESC2, 2:ESC3, 3:ESC4, 4:ESC5, 5:ESC6, 6:ESC7, 7:ESC8
+--]]
+local RPM_FAIL_MASK = bind_add_param('RPM_FAIL', 4, 0)
 
 -- Constants for Ottano
 -- (these could be parameters, but they don't need to change in flight, and the
@@ -130,7 +137,9 @@ end
 local function send_esc_telem(i, esc)
     local data_mask = 0x0D -- voltage, current, temperature
     esc_telem:update_telem_data(i-1, esc.telem_data, data_mask)
-    esc_telem:update_rpm(i-1, esc.rpm, 0)
+    if RPM_FAIL_MASK:get() & (1 << (i - 1)) == 0 then
+        esc_telem:update_rpm(i-1, esc.rpm, 0)
+    end
 end
 
 -- Scan the config parameters and set up the table of detected ESCs
