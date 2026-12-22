@@ -222,63 +222,84 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             timeout=timeout,
         )
 
-    def CX_BIT(self):
-        '''Test Carbonix's Built-in-Test (BIT) script'''
+    def wait_named_value_float(self, name, predicate, timeout=10):
+        '''Wait for a NAMED_VALUE_FLOAT with the given name whose value
+        satisfies predicate. Returns the value.'''
+        tstart = self.get_sim_time_cached()
+        while True:
+            m = self.assert_receive_named_value_float(name, timeout=timeout)
+            if predicate(m.value):
+                return m.value
+            if self.get_sim_time_cached() - tstart > timeout:
+                raise NotAchievedException(f'{name}={m.value} did not satisfy condition')
+
+    def assert_named_value_float_holds(self, name, predicate, duration):
+        '''Assert every NAMED_VALUE_FLOAT with the given name satisfies
+        predicate for the given duration.'''
+        tstart = self.get_sim_time_cached()
+        while self.get_sim_time_cached() - tstart < duration:
+            m = self.assert_receive_named_value_float(name)
+            if not predicate(m.value):
+                raise NotAchievedException(f'{name}={m.value} violated condition')
+
+    def EscErrors(self):
+        '''Test the ESC monitor in esc-errors.lua'''
+        RPM_BIT_OFFSET = 8
+
+        def esc_err():
+            return int(self.assert_receive_named_value_float('ESC_ERR').value)
+
+        def esc_ecnt():
+            return int(self.assert_receive_named_value_float('ESC_ECNT').value)
+
+        def wait_esc_err(expected, timeout=10):
+            self.wait_named_value_float('ESC_ERR', lambda v: int(v) == expected, timeout=timeout)
 
         def TestESCTelemetry(index):
-            '''Test a single ESC'''
+            '''Test telemetry loss on a single ESC'''
             index = int(index)
             self.context_push()
             self.context_collect('STATUSTEXT')
             self.wait_ready_to_arm()
-
-            self.assert_no_text('^CX_BIT:.*', regex=True, check_context=True)
+            wait_esc_err(0)
+            count = esc_ecnt()
 
             # Fail the ESC telemetry for the specified index
             self.progress(f'Failing ESC telemetry for ESC {index}')
             self.set_parameter('SIM_ESC_TLM_FAIL', 1 << index)
 
-            # Wait for the prearm failure and the error message
+            # Wait for the bit, the onset count and the prearm failure
+            wait_esc_err(1 << index)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 1)
             self.wait_not_ready_to_arm()
-            lost_text = f'CX_BIT: ESC {index + 1} Telemetry Lost'
-            self.wait_text(lost_text, check_context=True)
-            self.progress("'" + lost_text + "':" + ' Success!')
+            self.progress(f'ESC {index + 1} telemetry lost: Success!')
 
-            # Check that the prearm disable parameter works
-            self.progress('Checking prearm disable parameter')
-            self.set_parameter('BIT_PREARM_DIS', 0b1)
-            self.wait_ready_to_arm()
-            self.set_parameter('BIT_PREARM_DIS', 0)
-            self.wait_not_ready_to_arm()
-
-            # Clear the failure
+            # Clear the failure, and confirm it clears without chattering
             self.progress(f'Clearing ESC telemetry failure for ESC {index}')
-            self.context_clear_collection('STATUSTEXT')
             self.set_parameter('SIM_ESC_TLM_FAIL', 0)
-            recovered_text = f'CX_BIT: ESC {index + 1} Telemetry Recovered'
-            self.wait_text(recovered_text, check_context=True)
-            # Confirm we didn't get lost/recovered/lost/recovered during that time
-            self.assert_no_text(lost_text, timeout=1, regex=True, check_context=True)
+            wait_esc_err(0)
+            self.wait_ready_to_arm()
+            self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 1, 2)
 
             # Engage the safety switch and trigger a telemetry failure, and
-            # confirm that we don't get the telemetry lost message
+            # confirm that no fault is reported
             self.progress(f'Engaging safety switch and failing ESC telemetry for ESC {index}')
-            self.context_clear_collection('STATUSTEXT')
             self.set_safetyswitch_on()
             self.set_parameter('SIM_ESC_TLM_FAIL', 1 << index)
-            self.assert_no_text('^CX_BIT:.*', regex=True, check_context=True)
+            self.assert_named_value_float_holds('ESC_ERR', lambda v: int(v) == 0, 5)
             self.set_parameter('SIM_ESC_TLM_FAIL', 0)
             self.set_safetyswitch_off()
+            self.assert_named_value_float_holds('ESC_ERR', lambda v: int(v) == 0, 6)
 
-            # And one more time, confirm no error messages are present
-            self.context_clear_collection('STATUSTEXT')
-            self.assert_no_text('^CX_BIT:.*', regex=True, check_context=True)
+            # The monitor reports state only; it must not send alert texts
+            self.assert_no_text('^CX_ESC:.*', timeout=0, regex=True, check_context=True)
             self.context_pop()
 
         def TestMotorFail(esc_index, servo_index, is_pusher=False):
-            '''Test a single VTOL motor failure'''
+            '''Test a single motor failure'''
             esc_index = int(esc_index)
             servo_index = int(servo_index)
+            rpm_bit = 1 << (RPM_BIT_OFFSET + esc_index)
             self.context_push()
             self.context_collect('STATUSTEXT')
             self.wait_ready_to_arm()
@@ -290,30 +311,23 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             else:
                 self.change_mode('QSTABILIZE')
 
-            # Confirm no error messages are present
-            self.assert_no_text('CX_BIT.*', regex=True, check_context=True)
+            wait_esc_err(0)
+            count = esc_ecnt()
 
-            # Fail the ESC telemetry for the specified index
             self.progress(f'Failing Motor {esc_index}')
             self.set_parameter('SIM_ENGINE_FAIL', 1 << servo_index)
+            wait_esc_err(rpm_bit)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 1)
+            self.progress(f'ESC {esc_index + 1} RPM drop: Success!')
 
-            # Wait for the error message
-            lost_text = f'CX_BIT: ESC {esc_index + 1} RPM Drop'
-            self.wait_text(lost_text, check_context=True)
-            self.progress("'" + lost_text + "':" + ' Success!')
-
-            # Clear the failure
             self.progress(f'Fixing Motor {esc_index}')
-            self.context_clear_collection('STATUSTEXT')
             self.set_parameter('SIM_ENGINE_FAIL', 0)
-            recovered_text = f'CX_BIT: ESC {esc_index + 1} RPM Recovered'
-            self.wait_text(recovered_text, check_context=True)
-            # Confirm we didn't get lost/recovered/lost/recovered during that time
-            self.assert_no_text(lost_text, timeout=1, regex=True, check_context=True)
+            wait_esc_err(0)
+            self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 1, 2)
 
-            # And one more time, confirm no error messages are present
-            self.context_clear_collection('STATUSTEXT')
-            self.assert_no_text('CX_BIT.*', regex=True, check_context=True)
+            self.assert_no_text('^CX_ESC:.*', timeout=0, regex=True, check_context=True)
+            if is_pusher:
+                self.set_rc(3, 1000)
             self.disarm_vehicle()
             self.context_pop()
 
@@ -347,13 +361,13 @@ class AutoTestCarbonix(AutoTestQuadPlane):
         assert len(vtol_servos) == num_vtols
         assert pusher_servo is not None
 
-        self.start_subtest('Test ESC telemetry warnings')
+        self.start_subtest('Test ESC telemetry faults')
         for i in range(num_vtols):
             TestESCTelemetry(i)
         if not has_engine:
             TestESCTelemetry(num_vtols)  # Test the pusher
 
-        self.start_subtest('Test VTOL motor failures')
+        self.start_subtest('Test motor failures')
         for i in range(num_vtols):
             TestMotorFail(i, vtol_servos[i])
         if not has_engine:
@@ -714,7 +728,7 @@ class AutoTestCarbonix(AutoTestQuadPlane):
 
     def _raw_tests(self) -> list[Any]:
         return [
-            self.CX_BIT,
+            self.EscErrors,
             self.EngineIdleManagement,
             self.EngineHourMeter,
             self.FenceTests,
