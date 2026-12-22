@@ -144,10 +144,6 @@
             <destination_path>cx_led_driver.lua</destination_path>
         </lua_script>
         <lua_script>
-            <source_path>scripts/cx_vtol_info.lua</source_path>
-            <destination_path>cx_vtol_info.lua</destination_path>
-        </lua_script>
-        <lua_script>
             <source_path>scripts/modules/bit_esc.lua</source_path>
             <destination_path>modules/bit_esc.lua</destination_path>
         </lua_script>

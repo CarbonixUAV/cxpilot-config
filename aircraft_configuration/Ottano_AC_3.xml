@@ -183,10 +183,6 @@
             <destination_path>cx_led_driver.lua</destination_path>
         </lua_script>
         <lua_script>
-            <source_path>scripts/cx_vtol_info.lua</source_path>
-            <destination_path>cx_vtol_info.lua</destination_path>
-        </lua_script>
-        <lua_script>
             <source_path>scripts/engine/ice-idle-manager.lua</source_path>
             <destination_path>ice-idle-manager.lua</destination_path>
         </lua_script>
