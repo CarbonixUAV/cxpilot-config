@@ -14,6 +14,9 @@ ARSPD2_TYPE,2
 @delete BATT9_*
 # Batt9 serves to pass the SITL battery info into the ESC lua script
 BATT9_MONITOR,4
+# SITL motors are on SERVO5-8, so ESC telemetry indices are 4-7
+BATT4_ESC_MASK,96 # Left ESCs:2,3
+BATT5_ESC_MASK,144 # Right ESCs:1,4
 @delete CAN_*
 @delete EFI_*
 EFI_TYPE,7

@@ -222,63 +222,91 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             timeout=timeout,
         )
 
-    def CX_BIT(self):
-        '''Test Carbonix's Built-in-Test (BIT) script'''
+    def wait_named_value_float(self, name, predicate, timeout=10):
+        '''Wait for a NAMED_VALUE_FLOAT with the given name whose value
+        satisfies predicate. Returns the value.'''
+        tstart = self.get_sim_time_cached()
+        while True:
+            m = self.assert_receive_named_value_float(name, timeout=timeout)
+            if predicate(m.value):
+                return m.value
+            if self.get_sim_time_cached() - tstart > timeout:
+                raise NotAchievedException(f'{name}={m.value} did not satisfy condition')
 
-        def TestESCTelemetry(index):
-            '''Test a single ESC'''
+    def assert_named_value_float_holds(self, name, predicate, duration):
+        '''Assert every NAMED_VALUE_FLOAT with the given name satisfies
+        predicate for the given duration.'''
+        tstart = self.get_sim_time_cached()
+        while self.get_sim_time_cached() - tstart < duration:
+            m = self.assert_receive_named_value_float(name)
+            if not predicate(m.value):
+                raise NotAchievedException(f'{name}={m.value} violated condition')
+
+    def EscErrors(self):
+        '''Test the ESC monitor in esc-errors.lua'''
+        RPM_BIT_OFFSET = 8
+
+        def esc_err():
+            return int(self.assert_receive_named_value_float('ESC_ERR').value)
+
+        def esc_ecnt():
+            return int(self.assert_receive_named_value_float('ESC_ECNT').value)
+
+        def wait_esc_err(expected, timeout=10):
+            self.wait_named_value_float('ESC_ERR', lambda v: int(v) == expected, timeout=timeout)
+
+        def TestESCTelemetry(index, fail_param='SIM_ESC_TLM_FAIL'):
+            '''Test telemetry loss on a single ESC. fail_param selects the
+            failure: SIM_ESC_TLM_FAIL stops all telemetry, SIM_ESC_RPM_FAIL
+            stops only RPM (so ArduPilot reports nil RPM).'''
             index = int(index)
             self.context_push()
             self.context_collect('STATUSTEXT')
             self.wait_ready_to_arm()
-
-            self.assert_no_text('^CX_BIT:.*', regex=True, check_context=True)
+            wait_esc_err(0)
+            count = esc_ecnt()
 
             # Fail the ESC telemetry for the specified index
-            self.progress(f'Failing ESC telemetry for ESC {index}')
-            self.set_parameter('SIM_ESC_TLM_FAIL', 1 << index)
+            self.progress(f'Setting {fail_param} for ESC {index}')
+            self.set_parameter(fail_param, 1 << index)
 
-            # Wait for the prearm failure and the error message
+            # Wait for the bit, the onset count and the prearm failure
+            wait_esc_err(1 << index)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 1)
             self.wait_not_ready_to_arm()
-            lost_text = f'CX_BIT: ESC {index + 1} Telemetry Lost'
-            self.wait_text(lost_text, check_context=True)
-            self.progress("'" + lost_text + "':" + ' Success!')
+            self.progress(f'ESC {index + 1} telemetry lost: Success!')
 
-            # Check that the prearm disable parameter works
-            self.progress('Checking prearm disable parameter')
-            self.set_parameter('BIT_PREARM_DIS', 0b1)
+            # Clear the failure, and confirm it clears without chattering
+            self.progress(f'Clearing {fail_param} for ESC {index}')
+            self.set_parameter(fail_param, 0)
+            wait_esc_err(0)
             self.wait_ready_to_arm()
-            self.set_parameter('BIT_PREARM_DIS', 0)
-            self.wait_not_ready_to_arm()
+            self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 1, 2)
 
-            # Clear the failure
-            self.progress(f'Clearing ESC telemetry failure for ESC {index}')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ESC_TLM_FAIL', 0)
-            recovered_text = f'CX_BIT: ESC {index + 1} Telemetry Recovered'
-            self.wait_text(recovered_text, check_context=True)
-            # Confirm we didn't get lost/recovered/lost/recovered during that time
-            self.assert_no_text(lost_text, timeout=1, regex=True, check_context=True)
+            if fail_param != 'SIM_ESC_TLM_FAIL':
+                self.assert_no_text('^CX_ESC:.*', timeout=0, regex=True, check_context=True)
+                self.context_pop()
+                return
 
             # Engage the safety switch and trigger a telemetry failure, and
-            # confirm that we don't get the telemetry lost message
+            # confirm that no fault is reported
             self.progress(f'Engaging safety switch and failing ESC telemetry for ESC {index}')
-            self.context_clear_collection('STATUSTEXT')
             self.set_safetyswitch_on()
             self.set_parameter('SIM_ESC_TLM_FAIL', 1 << index)
-            self.assert_no_text('^CX_BIT:.*', regex=True, check_context=True)
+            self.assert_named_value_float_holds('ESC_ERR', lambda v: int(v) == 0, 5)
             self.set_parameter('SIM_ESC_TLM_FAIL', 0)
             self.set_safetyswitch_off()
+            self.assert_named_value_float_holds('ESC_ERR', lambda v: int(v) == 0, 6)
 
-            # And one more time, confirm no error messages are present
-            self.context_clear_collection('STATUSTEXT')
-            self.assert_no_text('^CX_BIT:.*', regex=True, check_context=True)
+            # The monitor reports state only; it must not send alert texts
+            self.assert_no_text('^CX_ESC:.*', timeout=0, regex=True, check_context=True)
             self.context_pop()
 
         def TestMotorFail(esc_index, servo_index, is_pusher=False):
-            '''Test a single VTOL motor failure'''
+            '''Test a single motor failure'''
             esc_index = int(esc_index)
             servo_index = int(servo_index)
+            rpm_bit = 1 << (RPM_BIT_OFFSET + esc_index)
             self.context_push()
             self.context_collect('STATUSTEXT')
             self.wait_ready_to_arm()
@@ -290,143 +318,82 @@ class AutoTestCarbonix(AutoTestQuadPlane):
             else:
                 self.change_mode('QSTABILIZE')
 
-            # Confirm no error messages are present
-            self.assert_no_text('CX_BIT.*', regex=True, check_context=True)
+            wait_esc_err(0)
+            count = esc_ecnt()
 
-            # Fail the ESC telemetry for the specified index
             self.progress(f'Failing Motor {esc_index}')
             self.set_parameter('SIM_ENGINE_FAIL', 1 << servo_index)
+            wait_esc_err(rpm_bit)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 1)
+            self.progress(f'ESC {esc_index + 1} RPM drop: Success!')
 
-            # Wait for the error message
-            lost_text = f'CX_BIT: ESC {esc_index + 1} RPM Drop'
-            self.wait_text(lost_text, check_context=True)
-            self.progress("'" + lost_text + "':" + ' Success!')
-
-            # Clear the failure
             self.progress(f'Fixing Motor {esc_index}')
-            self.context_clear_collection('STATUSTEXT')
             self.set_parameter('SIM_ENGINE_FAIL', 0)
-            recovered_text = f'CX_BIT: ESC {esc_index + 1} RPM Recovered'
-            self.wait_text(recovered_text, check_context=True)
-            # Confirm we didn't get lost/recovered/lost/recovered during that time
-            self.assert_no_text(lost_text, timeout=1, regex=True, check_context=True)
+            wait_esc_err(0)
+            self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 1, 2)
 
-            # And one more time, confirm no error messages are present
-            self.context_clear_collection('STATUSTEXT')
-            self.assert_no_text('CX_BIT.*', regex=True, check_context=True)
+            self.assert_no_text('^CX_ESC:.*', timeout=0, regex=True, check_context=True)
+            if is_pusher:
+                self.set_rc(3, 1000)
             self.disarm_vehicle()
             self.context_pop()
 
-        def TestGPSPrearm(index):
-            '''Test GPS prearm checks'''
-            index = int(index)
+        def TestMultipleDisarmed():
+            '''Several ESCs fail at once, mixing true telemetry loss and nil RPM'''
             self.context_push()
-
-            # Get the parameter names for the GPSs
-            if index == 0:
-                this_numsats = 'SIM_GPS_NUMSATS'
-                other_numsats = 'SIM_GPS2_NUMSATS'
-                this_fixtype = 'SIM_GPS_FIXTYPE'
-            elif index == 1:
-                this_numsats = 'SIM_GPS2_NUMSATS'
-                other_numsats = 'SIM_GPS_NUMSATS'
-                this_fixtype = 'SIM_GPS2_FIXTYPE'
-            else:
-                raise ValueError('Only 2 GPSs are supported')
-            self.set_parameters({this_numsats: 30, other_numsats: 30})
             self.wait_ready_to_arm()
+            wait_esc_err(0)
+            count = esc_ecnt()
 
-            # Reduce the number of satellites to trigger a prearm failure
-            self.progress(f'Reducing number of satellites for GPS {index}')
-            self.set_parameter(this_numsats, 6)
-            self.wait_not_ready_to_arm()
+            # ESC 1 and 3: no telemetry. ESC 2: nil RPM.
+            self.progress('Failing ESC 1 and 3 telemetry, and ESC 2 RPM, together')
+            self.set_parameters({'SIM_ESC_TLM_FAIL': 0b101, 'SIM_ESC_RPM_FAIL': 0b010})
+            wait_esc_err(0b111)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 3)
+            self.assert_prearm_failure('ESC 1,2,3 telemetry lost', other_prearm_failures_fatal=False)
 
-            # Check that the prearm disable parameter works
-            self.progress('Checking prearm disable parameter')
-            self.set_parameter('BIT_PREARM_DIS', 0b10)
+            # Recover one at a time; the mask must track each one
+            self.set_parameter('SIM_ESC_RPM_FAIL', 0)
+            wait_esc_err(0b101)
+            self.set_parameter('SIM_ESC_TLM_FAIL', 0b100)
+            wait_esc_err(0b100)
+            self.set_parameter('SIM_ESC_TLM_FAIL', 0)
+            wait_esc_err(0)
             self.wait_ready_to_arm()
-            self.set_parameter('BIT_PREARM_DIS', 0)
-            self.wait_not_ready_to_arm()
-
-            # Restore the number of satellites
-            self.progress(f'Restoring number of satellites for GPS {index}')
-            self.set_parameter(this_numsats, 30)
-            self.wait_ready_to_arm()
-
-            # Cause a large satellite count difference between the two GPSs
-            self.progress('Causing large satellite count difference')
-            self.set_parameters({this_numsats: 30, other_numsats: 50})
-            self.wait_not_ready_to_arm()
-
-            # Check that our script does not complain about low satellite count
-            # when there is insufficient fix (the existing GPS prearm check
-            # should be the one to complain about lack of fix)
-            self.progress('Checking low satellite count with no fix')
-            self.set_parameter(this_fixtype, 1)  # No fix
-            # Disable ArduPilot's GPS prearm check to use wait_ready_to_arm
-            # (23 bits, except for bits 0 and 3)
-            self.set_parameter('ARMING_CHECK', 0x7FFFF6)
-            self.wait_ready_to_arm()
-
-            # Restore everything
+            self.assert_named_value_float_holds('ESC_ECNT', lambda v: int(v) == count + 3, 2)
             self.context_pop()
 
-        def TestEngineWarnings():
+        def TestMultipleArmed(servo_a, servo_b):
+            '''Two motors stop at once, and then a motor stop combined with
+            telemetry loss and nil RPM on other ESCs'''
             self.context_push()
-            self.context_collect('STATUSTEXT')
             self.wait_ready_to_arm()
+            self.arm_vehicle()
+            self.change_mode('QSTABILIZE')
+            wait_esc_err(0)
+            count = esc_ecnt()
 
-            self.prepare_engine()
-            # Check that we received engine-cold warnings during the startup and warmup
-            self.wait_text('Engine cold', check_context=True)
-            self.wait_text('Engine needs runup to', check_context=True)
-            self.wait_ready_to_arm()
+            # Motors 1 and 3 stop together
+            self.progress('Failing motors 1 and 3 together')
+            self.set_parameter('SIM_ENGINE_FAIL', (1 << servo_a) | (1 << servo_b))
+            rpm_1_3 = (1 << RPM_BIT_OFFSET) | (1 << (RPM_BIT_OFFSET + 2))
+            wait_esc_err(rpm_1_3)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 2)
+            self.set_parameter('SIM_ENGINE_FAIL', 0)
+            wait_esc_err(0)
 
-            self.progress('Overheat engine')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_rc(3, 2000)
-            self.wait_for_engine_temp(idx=1, temp_min=280, temp_max=600, timeout=240)
-            self.wait_not_ready_to_arm()
-            self.wait_text('Engine hot', check_context=True)
-            self.set_rc(3, 1000)
-            self.wait_for_engine_temp(idx=1, temp_min=100, temp_max=280, timeout=240)
-            self.wait_ready_to_arm()
-
-            self.progress('EGT overheat')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ICE_EGT1_INC', 900)
-            self.set_parameter('SIM_ICE_EGT2_INC', 900)
-            self.set_rc(3, 1500)
-            self.wait_for_engine_temp(is_cht=False, temp_min=740, temp_max=1000, timeout=600)
-            self.wait_not_ready_to_arm()
-            self.wait_text('Engine hot', check_context=True)
-            self.set_parameter('SIM_ICE_EGT1_INC', 0)
-            self.set_parameter('SIM_ICE_EGT2_INC', 0)
-            self.set_rc(3, 1000)
-            self.wait_for_engine_temp(is_cht=False, temp_min=100, temp_max=700, timeout=600)
-            self.wait_ready_to_arm()
-
-            self.progress('Large CHT difference')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ICE_CHT1_INC', -300)
-            self.set_rc(3, 1500)
-            self.wait_not_ready_to_arm(timeout=600)
-            self.wait_text('CHT difference', check_context=True)
-            self.set_rc(3, 1000)
-            self.set_parameter('SIM_ICE_CHT1_INC', 0)
-            self.wait_ready_to_arm(timeout=600)
-
-            self.progress('Large EGT difference')
-            self.context_clear_collection('STATUSTEXT')
-            self.set_parameter('SIM_ICE_EGT1_INC', -300)
-            self.set_rc(3, 1500)
-            self.wait_not_ready_to_arm(timeout=600)
-            self.wait_text('EGT difference', check_context=True)
-            self.set_rc(3, 1000)
-            self.set_parameter('SIM_ICE_EGT1_INC', 0)
-            self.wait_ready_to_arm(timeout=600)
-
-            # Restore everything
+            # Motor 1 stops, ESC 3 loses telemetry, ESC 4 reports nil RPM
+            self.progress('Failing motor 1, ESC 3 telemetry and ESC 4 RPM together')
+            self.set_parameters({
+                'SIM_ENGINE_FAIL': 1 << servo_a,
+                'SIM_ESC_TLM_FAIL': 0b0100,
+                'SIM_ESC_RPM_FAIL': 0b1000,
+            })
+            wait_esc_err((1 << RPM_BIT_OFFSET) | 0b1100)
+            self.wait_named_value_float('ESC_ECNT', lambda v: int(v) == count + 5)
+            self.set_parameters({'SIM_ENGINE_FAIL': 0, 'SIM_ESC_TLM_FAIL': 0, 'SIM_ESC_RPM_FAIL': 0})
+            wait_esc_err(0)
+            self.disarm_vehicle()
             self.context_pop()
 
         # Count the number of ESCs
@@ -459,25 +426,27 @@ class AutoTestCarbonix(AutoTestQuadPlane):
         assert len(vtol_servos) == num_vtols
         assert pusher_servo is not None
 
-        self.start_subtest('Test ESC telemetry warnings')
+        self.start_subtest('Test ESC telemetry faults')
         for i in range(num_vtols):
             TestESCTelemetry(i)
         if not has_engine:
             TestESCTelemetry(num_vtols)  # Test the pusher
 
-        self.start_subtest('Test VTOL motor failures')
+        self.start_subtest('Test nil RPM')
+        for i in range(num_vtols):
+            TestESCTelemetry(i, fail_param='SIM_ESC_RPM_FAIL')
+        if not has_engine:
+            TestESCTelemetry(num_vtols, fail_param='SIM_ESC_RPM_FAIL')  # Test the pusher
+
+        self.start_subtest('Test motor failures')
         for i in range(num_vtols):
             TestMotorFail(i, vtol_servos[i])
         if not has_engine:
             TestMotorFail(num_vtols, pusher_servo, is_pusher=True)
 
-        self.start_subtest('Test GPS')
-        for i in range(2):
-            TestGPSPrearm(i)
-
-        self.start_subtest('Test engine warnings')
-        if has_engine:
-            TestEngineWarnings()
+        self.start_subtest('Test multiple simultaneous failures')
+        TestMultipleDisarmed()
+        TestMultipleArmed(vtol_servos[0], vtol_servos[2])
 
     def FenceTests(self):
         '''Test polygon fence, and the QLand fence script behavior'''
@@ -678,7 +647,7 @@ class AutoTestCarbonix(AutoTestQuadPlane):
         self.wait_for_engine_temp(idx=2, temp_min=warm_thresh, timeout=60)
         self.wait_rpm(1, nominal_idle - rpm_margin, nominal_idle + rpm_margin, timeout=10)
 
-        # Run up (also clears the runup prearm) and arm once warm.
+        # Run up and arm once warm.
         self.engine_runup()
         self.wait_ready_to_arm()
 
@@ -834,7 +803,7 @@ class AutoTestCarbonix(AutoTestQuadPlane):
 
     def _raw_tests(self) -> list[Any]:
         return [
-            self.CX_BIT,
+            self.EscErrors,
             self.EngineIdleManagement,
             self.EngineHourMeter,
             self.FenceTests,
@@ -1008,8 +977,6 @@ class AutoTestRealFlight(AutoTestCarbonix):
 
             self.end_subtest(subtest_message)
 
-        # Disable engine temperature prearm checks
-        self.set_parameter('BIT_PREARM_DIS', 0b100)
         # This test doesn't work well with RALLY_INCL_HOME set
         self.set_parameter('RALLY_INCL_HOME', 0)
 

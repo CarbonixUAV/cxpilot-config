@@ -175,16 +175,16 @@
     </gps_list>
     <lua_script_list>
         <lua_script>
-            <source_path>scripts/cx_built_in_test.lua</source_path>
-            <destination_path>cx_built_in_test.lua</destination_path>
+            <source_path>scripts/cx_aircraft_config.lua</source_path>
+            <destination_path>cx_aircraft_config.lua</destination_path>
+        </lua_script>
+        <lua_script>
+            <source_path>scripts/esc/esc-errors.lua</source_path>
+            <destination_path>esc-errors.lua</destination_path>
         </lua_script>
         <lua_script>
             <source_path>scripts/cx_led_driver.lua</source_path>
             <destination_path>cx_led_driver.lua</destination_path>
-        </lua_script>
-        <lua_script>
-            <source_path>scripts/cx_vtol_info.lua</source_path>
-            <destination_path>cx_vtol_info.lua</destination_path>
         </lua_script>
         <lua_script>
             <source_path>scripts/engine/ice-idle-manager.lua</source_path>
@@ -197,22 +197,6 @@
         <lua_script>
             <source_path>scripts/engine/engine-hours.lua</source_path>
             <destination_path>engine-hours.lua</destination_path>
-        </lua_script>
-        <lua_script>
-            <source_path>scripts/modules/bit_esc.lua</source_path>
-            <destination_path>modules/bit_esc.lua</destination_path>
-        </lua_script>
-        <lua_script>
-            <source_path>scripts/modules/bit_gps.lua</source_path>
-            <destination_path>modules/bit_gps.lua</destination_path>
-        </lua_script>
-        <lua_script>
-            <source_path>scripts/modules/bit_engine.lua</source_path>
-            <destination_path>modules/bit_engine.lua</destination_path>
-        </lua_script>
-        <lua_script>
-            <source_path>scripts/modules/msg.lua</source_path>
-            <destination_path>modules/msg.lua</destination_path>
         </lua_script>
         <lua_script>
             <source_path>scripts/aircraft/ottano.lua</source_path>
