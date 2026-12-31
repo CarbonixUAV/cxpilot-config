@@ -67,7 +67,7 @@ Q_ASSIST_ANGLE,15 # 15-degree angle error and more than 5 degrees outside envelo
 Q_ASSIST_DELAY,0.0 # Trigger QAssist immediately upon any trigger condition
 Q_ENABLE,1
 Q_LAND_FINAL_ALT,10
-Q_OPTIONS,147560 # 3:Vtol Takeoff Frame, 5:USE QRTL instead of QLAND, 6:Use Governor in MANUAL, 14:Ignore forward flight angle limits in Qmodes, 17:Enable Land Resposition
+Q_OPTIONS,151656 # 3:Vtol Takeoff Frame, 5:USE QRTL instead of QLAND, 6:Use Governor in MANUAL, 12:Disable speed QAssist on synthetic airspeed, 14:Ignore forward flight angle limits in Qmodes, 17:Enable Land Reposition
 Q_PILOT_SPD_DN,1.8
 Q_PILOT_SPD_UP,2
 Q_RC_SPEED,400
